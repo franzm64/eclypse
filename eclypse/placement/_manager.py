@@ -175,7 +175,7 @@ class PlacementManager:
 
         shuffle(placements)
         for p in placements:
-            if not p.mapping:
+            if not p.mapping or getattr(p.strategy, "adaptive", False):
                 self.generate_mapping(p)
 
             self.placement_view._update_view(p)
