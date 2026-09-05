@@ -93,7 +93,12 @@ class EnergyMinimizationStrategy(PlacementStrategy):
             Dict[str, str]: A mapping of services to infrastructure nodes.
         """
         if self.initial_resources is None:
-            self.initial_resources = infrastructure.nodes(data=True)
+            # Snapshot node capacities as a plain dict so consume() gives real deltas.
+            # infrastructure.nodes(data=True) is a live NetworkX view — not a snapshot.
+            self.initial_resources = {
+                node: dict(data)
+                for node, data in infrastructure.nodes(data=True)
+            }
         if not self.is_feasible(infrastructure, application):
             return {}
 
@@ -111,8 +116,9 @@ class EnergyMinimizationStrategy(PlacementStrategy):
                     allocated_nattr = infrastructure.node_assets.consume(
                         self.initial_resources[node], nattr
                     )
+                    # "energy" is a node attribute, not in node_assets bucket — read directly.
                     energy = self._energy_consumption(
-                        allocated_nattr.get("energy", 0),
+                        nattr.get("energy", 0),
                         allocated_nattr.get("cpu", 0),
                         allocated_nattr.get("gpu", 0),
                         allocated_nattr.get("ram", 0),

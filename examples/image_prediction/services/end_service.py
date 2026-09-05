@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 class EndService(Service):
     def __init__(self, name: str):
-        super().__init__(name, comm_interface="rest")
+        super().__init__(name, communication_interface="rest")
         self.data: Optional[MNIST] = None
         self.img_counter = 0
         self.correct = 0

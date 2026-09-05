@@ -9,7 +9,7 @@ LEARNING_RATE = 0.001
 EPOCHS = 100
 BATCH_SIZE = 1024
 STEPS = 600
-STEP_EVERY_MS = 1000
+STEP_EVERY_MS = 18000
 
 
 def load_data(train: bool = True) -> MNIST:

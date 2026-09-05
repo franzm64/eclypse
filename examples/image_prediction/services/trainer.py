@@ -43,13 +43,14 @@ class TrainerService(RESTService):
             batch_size=BATCH_SIZE,
             shuffle=True,
         )
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         criterion = torch.nn.CrossEntropyLoss()
         optimizer = torch.optim.SGD(self.model.parameters(), lr=LEARNING_RATE)
         self.model.train()
-        self.model.to("cuda")
+        self.model.to(device)
         for self.epoch in range(EPOCHS):
             for x, y in loader:
-                x, y = x.to("cuda"), y.to("cuda")
+                x, y = x.to(device), y.to(device)
                 optimizer.zero_grad()
                 outputs = self.model(x)
                 loss = criterion(outputs, y)

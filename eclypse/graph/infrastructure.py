@@ -308,7 +308,14 @@ class Infrastructure(AssetGraph):  # pylint: disable=too-few-public-methods
         if path is None:
             return self.edge_assets.lower_bound
 
-        return self._path_resources[source][target]
+        # Always recompute from current edge data so latency updates are visible.
+        # The Dijkstra path is still cached; only the per-hop cost aggregation is fresh.
+        path_nodes = self._paths[source][target]
+        path_costs = self._path_costs(path_nodes)
+        return {
+            k: aggr([c[k] for _, _, c in path_costs])
+            for k, aggr in self.path_assets_aggregators.items()
+        }
 
     def _invalidate_cache(self):
         """Invalidate the path and cost caches, and reset the available view.
