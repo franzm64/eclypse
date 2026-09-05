@@ -12,9 +12,11 @@ import psutil
 
 from eclypse.graph.assets import Additive
 from eclypse.report.metrics import metric
-from eclypse.report.metrics.defaults import (
-    SimulationTime,
-    response_time,
+from eclypse.report.metrics.defaults import SimulationTime
+from .calendar_policy import (
+    TICKS_PER_DAY,
+    DAYS_PER_MONTH,
+    HOLIDAY_DAYS,
 )
 
 if TYPE_CHECKING:
@@ -54,19 +56,27 @@ def user_delay(
 
     placement = placements.get("SockShop")
 
-    # If the application is not placed, return infinity
     if placement is None or placement.is_partial:
         return float("inf")
 
-    frontend_node = placement.service_placement("FrontendService")
+    # Support both single FrontendService and replicas (FrontendService_0, …)
+    frontend_nodes = []
+    for svc in placement.mapping:
+        if svc == "FrontendService" or svc.startswith("FrontendService_"):
+            frontend_nodes.append(placement.service_placement(svc))
 
-    latency = infr.path_resources(node, frontend_node)["latency"]
+    if not frontend_nodes:
+        return float("inf")
+
     user_count = resources.get("user_count", 0)
-    return (
-        latency + (user_count * math.log(1 + user_count))
-        if latency is not None
-        else float("inf")
-    )
+    load_term  = user_count * math.log(1 + user_count)
+
+    best = float("inf")
+    for fn in frontend_nodes:
+        lat = infr.path_resources(node, fn)["latency"]
+        if lat is not None:
+            best = min(best, lat + load_term)
+    return best
 
 
 @metric.application(name="used_nodes")
@@ -95,12 +105,44 @@ class MemoryMonitor:
         return memory_usage / (1024 * 1024)  # Convert to MB
 
 
+@metric.simulation(name="tick_phase", activates_on=["enact", "stop"])
+class TickPhaseMetric:
+    """Records the calendar phase label at each tick for later analysis."""
+
+    _PHASE_MAP = {13: "pre_deadline", 14: "pre_deadline",
+                  15: "deadline",
+                  16: "post_deadline", 17: "post_deadline"}
+
+    def __init__(self):
+        self._tick = 0
+
+    def __call__(self, event):
+        day = (self._tick // TICKS_PER_DAY) % DAYS_PER_MONTH + 1
+        if day in HOLIDAY_DAYS:
+            phase = "holiday"
+        else:
+            phase = self._PHASE_MAP.get(day, "normal")
+        self._tick += 1
+        return phase
+
+
 def get_metrics():
     return [
         user_count_metric,
         user_delay,
-        response_time,
         CPUMonitor(),
         MemoryMonitor(),
         SimulationTime(),
+    ]
+
+
+def get_calendar_metrics():
+    """Metrics for the calendar-load experiment — includes tick_phase."""
+    return [
+        user_count_metric,
+        user_delay,
+        CPUMonitor(),
+        MemoryMonitor(),
+        SimulationTime(),
+        TickPhaseMetric(),
     ]

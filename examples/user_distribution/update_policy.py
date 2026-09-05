@@ -6,14 +6,36 @@ import pandas as pd
 from eclypse.graph import AssetGraph
 
 
-def kill_policy(kill_probability: float):
-    revive_probability = kill_probability / 2
+def kill_policy(kill_probability: float,
+                revive_mu: float | None = None,
+                revive_sigma: float | None = None):
+    """Node kill/revival policy.
+
+    Steady-state fraction dead ≈ kill_probability / (kill_probability + effective_revive).
+
+    revive_mu=None, revive_sigma=None
+        → deterministic revival at kill_probability/2  (legacy, ~67 % dead).
+    revive_mu=None, revive_sigma=float
+        → revival ~ N(kill_probability, revive_sigma)  (original Gaussian, ~50 % dead).
+    revive_mu=float, revive_sigma=float
+        → revival ~ N(revive_mu, revive_sigma)         (independent control).
+          Set revive_mu >> kill_probability for realistic uptime,
+          e.g. kill=0.005, revive_mu=0.10 → ~5 % dead.
+    """
+    _kill        = kill_probability
+    _revive_mu   = revive_mu if revive_mu is not None else kill_probability
+    _revive_fixed = kill_probability / 2
 
     def update_wrapper(graph: AssetGraph):
+        if revive_sigma is None and revive_mu is None:
+            revive_prob = _revive_fixed
+        else:
+            revive_prob = max(0.0, min(1.0, rnd.gauss(_revive_mu, revive_sigma or 0.0)))
+
         for _, resources in graph.nodes.data():
-            if rnd.random() < kill_probability:
+            if rnd.random() < _kill:
                 resources["availability"] = 0
-            elif rnd.random() < revive_probability:
+            elif rnd.random() < revive_prob:
                 resources["availability"] = 0.99
 
     return update_wrapper
