@@ -16,6 +16,8 @@ Actions (applied to the controllable factor, factor 1)
 
 Expected Free Energy is minimised at each tick to choose the action.
 The C-matrix encodes a strong preference for infrastructure health.
+efe="full" (default) uses the standard EFE with expected information gain;
+efe="p2" reproduces the simplified form behind the P2 report results.
 """
 from __future__ import annotations
 
@@ -214,14 +216,21 @@ class _NumpyAIF:
     (phase, health, demand) with 3 actions (pack/spread/balance).
     """
 
-    def __init__(self, A, B, C, D):
+    def __init__(self, A, B, C, D, efe: str = "full",
+                 epistemic_weight: float = 1.0):
+        if efe not in ("full", "p2"):
+            raise ValueError(f"efe must be 'full' or 'p2', not {efe!r}")
         self.A = A
         self.B = B
         self.C = C
+        self._efe = efe
+        self._w_epi = epistemic_weight
         # Extract 2-D slices once (A matrices are separable by design)
         self._ap = A[0][:, :, 0, 0]   # (N_PHASE,  N_PHASE)
         self._ah = A[1][:, 0, :, 0]   # (N_HEALTH, N_HEALTH)
         self._ad = A[2][:, 0, 0, :]   # (N_DEMAND, N_DEMAND)
+        # Entropy of each likelihood column, H[P(o|s)] for every state s
+        self._hA = [self._col_entropy(a) for a in (self._ap, self._ah, self._ad)]
         # Running beliefs (start from priors)
         self.qs = [d.copy() for d in D]
         self._n_actions = B[1].shape[2]   # 3
@@ -231,6 +240,14 @@ class _NumpyAIF:
     def _softmax(x):
         e = np.exp(x - x.max())
         return e / e.sum()
+
+    @staticmethod
+    def _entropy(p, eps=1e-16):
+        return float(-np.sum(p * np.log(p + eps)))
+
+    @staticmethod
+    def _col_entropy(m, eps=1e-16):
+        return -np.sum(m * np.log(m + eps), axis=0)
 
     @staticmethod
     def _normalize(v):
@@ -244,9 +261,20 @@ class _NumpyAIF:
         self.qs[2] = self._normalize(self.qs[2] * self._ad[obs[2], :])
 
     def infer_policies(self):
-        """Compute Expected Free Energy for each action."""
+        """Compute Expected Free Energy for each action.
+
+        efe="full" (standard form):
+            G(a) = -pragmatic - w * (H[Q(o|a)] - E_Q(s|a)[H[P(o|s)]])
+            The bracket is the expected information gain; it is subtracted
+            because G is minimised and information gain is desirable.
+        efe="p2" (the form used for the P2 report results, kept only to
+        reproduce them):
+            G(a) = -pragmatic + 0.1 * H[Q(o|a)]
+            This penalises uncertain outcomes instead of seeking information.
+        Pragmatic uses C instead of ln softmax(C); the difference is a
+        constant that is the same for every action.
+        """
         EFE = np.zeros(self._n_actions)
-        eps = 1e-16
         for a in range(self._n_actions):
             # Predicted next states
             qs_p = self.B[0][:, :, 0] @ self.qs[0]
@@ -264,13 +292,19 @@ class _NumpyAIF:
                 self.C[1] @ qo_h +
                 self.C[2] @ qo_d
             )
-            # Epistemic value — entropy of predicted observations (small weight)
-            ambiguity = (
-                -np.sum(qo_p * np.log(qo_p + eps)) +
-                -np.sum(qo_h * np.log(qo_h + eps)) +
-                -np.sum(qo_d * np.log(qo_d + eps))
+            # Entropy of the predicted observations, H[Q(o|a)]
+            h_obs = sum(self._entropy(q) for q in (qo_p, qo_h, qo_d))
+
+            if self._efe == "p2":
+                EFE[a] = -pragmatic + 0.1 * h_obs
+                continue
+
+            # Ambiguity: expected sensor noise, E_Q(s|a)[H[P(o|s)]]
+            ambiguity = sum(
+                q @ h for q, h in zip((qs_p, qs_h, qs_d), self._hA)
             )
-            EFE[a] = -pragmatic + 0.1 * ambiguity
+            info_gain = h_obs - ambiguity
+            EFE[a] = -pragmatic - self._w_epi * info_gain
 
         self._q_pi = self._softmax(-EFE)
 
@@ -302,8 +336,15 @@ class AIFStrategy(PlacementStrategy):
     _HEALTH_THRESHOLDS = (0.15, 0.35)  # dead-node fraction thresholds
     _DEMAND_THRESHOLDS = (300, 1500)   # mean user_count thresholds
 
-    def __init__(self, seed: int = 0, verbose: bool = False):
+    def __init__(self, seed: int = 0, verbose: bool = False,
+                 efe: str = "full", epistemic_weight: float = 1.0):
+        """efe="full" uses the standard Expected Free Energy.
+        efe="p2" reproduces the simplified form used for the P2 report
+        (numpy backend only; pymdp always computes the standard form).
+        """
         self._verbose = verbose
+        self._efe = efe
+        self._epistemic_weight = epistemic_weight
         self._tick = 0
         self._total_nodes: int | None = None
         self._action_log: list[int] = []
@@ -314,6 +355,9 @@ class AIFStrategy(PlacementStrategy):
 
     def _init_agent(self):
         try:
+            if self._efe == "p2":
+                # P2 ran on the numpy engine; pymdp cannot reproduce it.
+                raise ImportError
             from pymdp.agent import Agent as PymdpAgent
             self._agent = PymdpAgent(
                 A=_make_A(),
@@ -327,6 +371,7 @@ class AIFStrategy(PlacementStrategy):
         except ImportError:
             self._agent = _NumpyAIF(
                 A=_make_A(), B=_make_B(), C=_make_C(), D=_make_D(),
+                efe=self._efe, epistemic_weight=self._epistemic_weight,
             )
             if self._verbose:
                 print("AIF: using built-in numpy backend")
